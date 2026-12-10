@@ -39,7 +39,7 @@ export default {
         return json({ error: "Укажи название трека" }, 400);
       }
       // Normalize the query so small differences do not create duplicate requests.
-      apple.searchParams.set("term", term.trim().replace(/\\s+/g, " "));
+      apple.searchParams.set("term", term.trim().split(" ").filter(Boolean).join(" "));
       apple.searchParams.set("media", "music");
     }
 
