@@ -109,13 +109,7 @@ export default {
       });
 
       // Store only successful responses. Never cache Apple errors or rate limits.
-      await cache.put(
-        cacheKey,
-        new Response(result.clone().body, {
-          status: result.status,
-          headers: result.headers
-        })
-      );
+      await cache.put(cacheKey, result.clone());
 
       return result;
     } catch (error) {
