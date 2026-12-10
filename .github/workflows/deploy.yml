@@ -1,4 +1,3 @@
-
 name: Deploy SoundTok Proxy
 
 on:
@@ -18,4 +17,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: deploy src/index.js --name soundtok-proxy
+          command: deploy src/index.js --name sctok-proxy
