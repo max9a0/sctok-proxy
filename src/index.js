@@ -7,8 +7,11 @@ export default {
       "Content-Type": "application/json; charset=utf-8"
     };
 
-    const json = (body, status = 200) =>
-      new Response(JSON.stringify(body), { status, headers: cors });
+    const json = (body, status = 200, extraHeaders = {}) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { ...cors, ...extraHeaders }
+      });
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
@@ -20,7 +23,6 @@ export default {
 
     const incoming = new URL(request.url);
     const lookup = incoming.searchParams.get("action") === "lookup";
-
     const apple = new URL(
       lookup
         ? "https://itunes.apple.com/lookup"
@@ -30,38 +32,61 @@ export default {
     if (lookup) {
       const id = incoming.searchParams.get("id");
       if (!id) return json({ error: "Укажи ID" }, 400);
-      apple.searchParams.set("id", id);
+      apple.searchParams.set("id", id.trim());
     } else {
       const term = incoming.searchParams.get("term");
       if (!term || !term.trim()) {
         return json({ error: "Укажи название трека" }, 400);
       }
-      apple.searchParams.set("term", term.trim());
+      // Normalize the query so small differences do not create duplicate requests.
+      apple.searchParams.set("term", term.trim().replace(/\\s+/g, " "));
       apple.searchParams.set("media", "music");
     }
 
-    apple.searchParams.set("country", incoming.searchParams.get("country") || "DE");
+    apple.searchParams.set("country", (incoming.searchParams.get("country") || "DE").toUpperCase());
     apple.searchParams.set("entity", incoming.searchParams.get("entity") || "song");
     apple.searchParams.set("limit", incoming.searchParams.get("limit") || "30");
+
+    // Cache successful Apple responses: search results for 6 hours, lookups for 24 hours.
+    // The cache key is built from the normalized Apple URL, not the incoming URL.
+    const cache = caches.default;
+    const cacheKey = new Request(apple.toString(), { method: "GET" });
+    const cached = await cache.match(cacheKey);
+
+    if (cached) {
+      const headers = new Headers(cached.headers);
+      headers.set("Access-Control-Allow-Origin", "*");
+      headers.set("X-SoundTok-Cache", "HIT");
+      return new Response(cached.body, {
+        status: cached.status,
+        headers
+      });
+    }
 
     try {
       const response = await fetch(apple.toString(), {
         method: "GET",
-        headers: {
-          "Accept": "application/json"
-        }
+        headers: { "Accept": "application/json" }
       });
 
       const raw = await response.text();
-
       let data;
+
       try {
         data = JSON.parse(raw);
       } catch {
+        if (response.status === 429) {
+          return json({
+            error: "Apple временно ограничил запросы. Подожди немного и попробуй снова.",
+            appleStatus: 429,
+            details: raw.slice(0, 300)
+          }, 429, { "Retry-After": response.headers.get("Retry-After") || "60" });
+        }
+
         return json({
           error: "Apple вернул не JSON",
           appleStatus: response.status,
-          details: raw.slice(0, 500)
+          details: raw.slice(0, 300)
         }, 502);
       }
 
@@ -70,10 +95,29 @@ export default {
           error: "Apple API вернул ошибку",
           appleStatus: response.status,
           details: data
-        }, 502);
+        }, response.status === 429 ? 429 : 502);
       }
 
-      return json(data);
+      const ttl = lookup ? 86400 : 21600;
+      const result = new Response(JSON.stringify(data), {
+        status: 200,
+        headers: {
+          ...cors,
+          "Cache-Control": `public, max-age=${ttl}`,
+          "X-SoundTok-Cache": "MISS"
+        }
+      });
+
+      // Store only successful responses. Never cache Apple errors or rate limits.
+      await cache.put(
+        cacheKey,
+        new Response(result.clone().body, {
+          status: result.status,
+          headers: result.headers
+        })
+      );
+
+      return result;
     } catch (error) {
       return json({
         error: "Не удалось подключиться к Apple API",
