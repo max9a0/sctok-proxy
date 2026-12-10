@@ -22,6 +22,98 @@ export default {
     }
 
     const incoming = new URL(request.url);
+
+    // Audius public read-only search and audio streaming.
+    if (incoming.searchParams.get("source") === "audius") {
+      const action = incoming.searchParams.get("action") || "search";
+
+      if (action === "stream") {
+        const id = incoming.searchParams.get("id");
+        if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+          return json({ error: "Укажи корректный ID трека Audius" }, 400);
+        }
+
+        try {
+          const headers = {};
+          const range = request.headers.get("Range");
+          if (range) headers.Range = range;
+
+          const upstream = await fetch(
+            "https://api.audius.co/v1/tracks/" + encodeURIComponent(id) + "/stream",
+            { headers, redirect: "follow" }
+          );
+
+          if (!upstream.ok) {
+            return json({
+              error: "Audius не смог отдать аудио",
+              audiusStatus: upstream.status
+            }, upstream.status);
+          }
+
+          const audioHeaders = {
+            ...cors,
+            "Content-Type": upstream.headers.get("Content-Type") || "audio/mpeg",
+            "Cache-Control": "public, max-age=3600",
+            "Accept-Ranges": upstream.headers.get("Accept-Ranges") || "bytes"
+          };
+          const contentLength = upstream.headers.get("Content-Length");
+          if (contentLength) audioHeaders["Content-Length"] = contentLength;
+          const contentRange = upstream.headers.get("Content-Range");
+          if (contentRange) audioHeaders["Content-Range"] = contentRange;
+
+          return new Response(upstream.body, {
+            status: upstream.status,
+            headers: audioHeaders
+          });
+        } catch (error) {
+          return json({ error: "Ошибка потока Audius", details: String(error) }, 502);
+        }
+      }
+
+      const term = incoming.searchParams.get("term");
+      if (!term || !term.trim()) {
+        return json({ error: "Укажи название трека" }, 400);
+      }
+
+      const audiusUrl = new URL("https://api.audius.co/v1/tracks/search");
+      audiusUrl.searchParams.set("query", term.trim());
+      audiusUrl.searchParams.set("limit", incoming.searchParams.get("limit") || "25");
+      audiusUrl.searchParams.set("sort_method", "relevant");
+
+      try {
+        const upstream = await fetch(audiusUrl.toString(), {
+          headers: { "Accept": "application/json" }
+        });
+        const raw = await upstream.text();
+        let data;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          return json({
+            error: "Audius вернул не JSON",
+            audiusStatus: upstream.status,
+            details: raw.slice(0, 300)
+          }, 502);
+        }
+
+        if (!upstream.ok) {
+          return json({
+            error: "Audius API вернул ошибку",
+            audiusStatus: upstream.status,
+            details: data
+          }, upstream.status === 429 ? 429 : 502);
+        }
+
+        return json(data, 200, {
+          "Cache-Control": "public, max-age=300"
+        });
+      } catch (error) {
+        return json({
+          error: "Не удалось подключиться к Audius",
+          details: String(error)
+        }, 502);
+      }
+    }
     const lookup = incoming.searchParams.get("action") === "lookup";
     const apple = new URL(
       lookup
